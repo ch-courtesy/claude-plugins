@@ -48,6 +48,7 @@ node:
    채점자가 `agy` 면 프롬프트 맨 앞에 "셸 명령 도구를 쓰지 마라 — 파일 보기 도구와 아래 원문만 쓴다" 한 줄을 더한다. 읽기 모드(agy `--mode plan`)는 비대화형이라 셸 도구 승인 요청이 자동 거부되고 출력 없이 끝난다(2026-11-14). agy 프롬프트는 명령줄 한 인자로 넘어가므로 Windows 에서 기준과 원문을 합쳐 32,767자를 넘으면 실행이 실패한다 — 그때는 다른 채점자를 쓴다
 3. **실행.** `worktree_dir` 에서 `bash "$oneshot/references/oneshot.sh" --mode read --prompt-file "$tmp/prompt.txt" <reviewer> > "$tmp/stdout.txt" 2> "$tmp/stderr.txt"` 를 실행한다. `$oneshot` 은 설치된 recipe 플러그인의 oneshot 스킬 디렉터리다. 여러 버전이 있으면 가장 높은 버전을 쓴다(`ls -d ~/.claude/plugins/cache/*/recipe/*/skills/oneshot | sort -V | tail -1`). 모델과 effort 는 지정하지 않고 CLI 기본값을 쓴다. 종료 코드 0 또는 3(강등 — stdout 에 결과 있음)이면 다음 단계로 간다. stderr 는 codex 세션 로그가 항상 섞이므로 성공 판정에 쓰지 않고, 실패했을 때 원인을 찾는 데만 본다
 4. **검증·계산.** `python <이 스킬 디렉터리>/scripts/score.py --rubric <이 스킬 디렉터리>/references/rubric.json --post <post_path> --review "$tmp/stdout.txt" --reviewer <reviewer> --out "$tmp/result.json"` (`python` 이 없으면 `python3`). 스크립트가 채점자 항목(C1~C17, C21, C22, C26, C27)의 누락, 점수 범위, 글 유형별 N/A 허용 여부, 인용이 글에 실제로 있는지를 검사한다. 원문에서 셀 수 있는 C18~C20·C23~C25 는 같은 디렉터리의 `auto_items.py` 로 직접 센 뒤 총점을 계산한다. 총점은 채점자에게 맡기지 않는다. 결과는 `--out` 파일과 stdout 에 같은 JSON 으로 나오고, 실패 사유는 그 JSON 의 `errors` 에 있다
+   - 외부 패턴: 사용자 고유의 금지 표현 목록을 플러그인 밖 JSON 파일(`{"version": 1, "patterns": [{"id", "regex", "scope", "where", "good"}]}`)로 줄 수 있다. 경로는 `--extra-patterns <파일>`(여러 번 가능)로 주고, 없으면 환경변수 `CRAFT_EXTRA_PATTERNS`(여러 개는 `;` 로 나눔)를 읽는다. `scope` 에 `blog` 가 든 패턴만 쓰고, `where` 가 `title` 이면 `#` 줄, `heading` 이면 `##` 이하 소제목, `body` 면 본문만 본다. 걸린 곳마다 `findings` 끝에 `[외부 <id>]` 지적이 하나씩 붙는다(점수·C24 에는 넣지 않는다). 파일이 없거나 JSON 이 깨지면 stderr 에 경고 한 줄을 내고 외부 패턴 없이 계속한다. 경로가 없으면 출력은 바뀌지 않는다
 5. **다시 시키기(한 번만).** 3단계 종료 코드가 0·3 이 아니거나 4단계가 종료 코드 1(`ok: false`)이면, `prompt.txt` 끝에 아래 문단을 붙여 3·4단계를 한 번 더 실행한다. 3단계가 실패했으면 `<문제>` 에는 stderr 마지막 몇 줄의 요약을, 4단계가 실패했으면 `errors` 를 한 줄에 하나씩 넣는다. 처음부터 다시 채점하게 하는 것이므로 직전 출력은 붙이지 않는다
 
    ```text
@@ -59,8 +60,8 @@ node:
 
 ## 출력
 - `score` — `result.json` 의 `score`. `total`(0~100 정수), `pass_line`(합격선, `rubric.json` 의 값), `passed`(`total` 이 합격선 이상인지), `type`, `sections`(절별 환산 가중치와 점수), `items`(항목별 `score`·`evidence`·`location`·`reason`·`fix`), `na`(N/A 항목 id), `not_scored`(원문으로 채점하지 않는 규칙·관점과 사유), `warnings`
-- `findings` — `result.json` 의 `findings`. 2점 미만 항목을 `apply-findings` 가 읽는 지적 형식(`severity` 0점→P2·1점→P3, `category: "writing"`)으로 바꾼 배열. 모두 2점이거나 N/A 면 빈 배열
-- 사용자에게는 아래 형식으로 보고한다. 2점 미만 항목 표는 점수가 낮은 순서로 쓰고, `warnings` 가 있으면 표 아래에 그대로 옮긴다. `not_scored` 는 매번 반복하지 않는다
+- `findings` — `result.json` 의 `findings`. 2점 미만 항목을 `apply-findings` 가 읽는 지적 형식(`severity` 0점→P2·1점→P3, `category: "writing"`)으로 바꾼 배열. 외부 패턴이 있으면 그 뒤에 걸린 곳마다 `severity: "P3"`, `issue: "[외부 <id>] '<걸린 말>' (<where>): <원문 줄>"`, `suggestion: <good>` 지적이 붙는다. 모두 2점이거나 N/A 이고 외부 지적도 없으면 빈 배열
+- 사용자에게는 아래 형식으로 보고한다. 2점 미만 항목 표는 점수가 낮은 순서로 쓰고, `warnings` 가 있으면 표 아래에 그대로 옮긴다. `not_scored` 는 매번 반복하지 않는다. `[외부 ` 로 시작하는 지적이 있으면 항목 표 아래에 **외부 지적** 표(`| 패턴 | 위치 | 걸린 말 | 고친 예 |`)를 한 건에 한 줄씩 따로 싣는다. 이 표는 점수와 무관하며 건수와 상관없이 모두 고칠 항목이다
 
   ```markdown
   **총점 <total> / 100** (<reviewer>, type=<type>, N/A <na 개수>개, 합격선 <pass_line> <통과|미달>)
