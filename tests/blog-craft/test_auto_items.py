@@ -29,6 +29,14 @@ class StyleTests(unittest.TestCase):
         self.assertEqual(len(auto_items.style_metrics(text)['candidates']), 1)
         self.assertEqual(len(auto_items.style_metrics('오늘은 오늘은')['candidates']), 2)
 
+    def test_emphasis_hedge_and_effective_patterns(self):
+        hits = lambda t: {k: len(v) for k, v in auto_items.style_metrics(t)['hits'].items() if v}
+        self.assertEqual(hits('방해가 눈에 띄게 줄어듭니다. 시간이 크게 줄어듭니다. 변화가 분명히 드러납니다.'), {'AI13': 3})
+        self.assertEqual(hits('남겨 두는 것이 좋습니다. 저장해 두시는 게 좋습니다. 교체를 염두에 두는 편이 좋습니다.'), {'AI19': 3})
+        self.assertEqual(hits('정해 두는 것이 가장 효과적입니다.'), {'AI07': 1})
+        # 크기 뜻의 '크게', 비교의 '편이 낫습니다', 요청 꼴 '시기 바랍니다'는 잡지 않는다.
+        self.assertEqual(hits('실제보다 크게 계산됩니다. 남기는 편이 낫습니다. 확인하시기 바랍니다.'), {})
+
     def test_bold_variants_and_sentence_penalty(self):
         self.assertEqual(len(auto_items.style_metrics('**핵심**과 __기능__을')['bold']), 2)
         text = '**' + '가' * 30 + '**' + ' 나' * 1000
