@@ -1,19 +1,44 @@
-"""사용법: python auto_checks.py 원고.md [--sequence-limit 3]
+"""사용법: python auto_checks.py 원고.md [--sequence-limit 3] [--extra-patterns patterns.json]...
 
 점수나 자동 수정 없이 편집 후보를 JSON으로 출력한다.
 문체는 종결 어미의 휴리스틱이며 언어학적 판정이 아니다.
+외부 패턴 파일(--extra-patterns, 없으면 환경변수 CRAFT_EXTRA_PATTERNS의 ';' 목록)이 있으면
+scope에 "prose"가 든 패턴에 걸린 곳을 한 건씩 checks.external에 낸다.
 """
 import argparse
 import json
+import os
 from pathlib import Path
 import re
+import sys
 
 
 PAIRS = {'“': '”', '‘': '’', '「': '」', '『': '』', '〈': '〉', '《': '》', '(': ')'}
 QUOTES = {'“': '”', '‘': '’', '「': '」', '『': '』', '〈': '〉', '《': '》', '"': '"', "'": "'"}
 
 
-def analyze(path, sequence_limit=3):
+def load_extra_patterns(paths, scope):
+    """외부 패턴 파일에서 scope가 맞는 (id, regex, where, good)를 읽는다. 읽은 파일이 없으면 None이다."""
+    if not paths:
+        paths = [p.strip() for p in os.environ.get('CRAFT_EXTRA_PATTERNS', '').split(';') if p.strip()]
+    loaded = None
+    for path in paths:
+        try:
+            data = json.loads(Path(path).read_text(encoding='utf-8-sig'))
+            patterns = []
+            for p in data['patterns']:
+                if p.get('where', 'body') not in ('title', 'heading', 'body'):
+                    raise ValueError(f"{p['id']}의 where가 title·heading·body가 아니다")
+                if scope in p['scope']:
+                    patterns.append((p['id'], re.compile(p['regex']), p.get('where', 'body'), p.get('good', '')))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error) as error:
+            print(f'경고: 외부 패턴 파일을 건너뜀: {path} ({error})', file=sys.stderr)
+            continue
+        loaded = (loaded or []) + patterns
+    return loaded
+
+
+def analyze(path, sequence_limit=3, extra=None):
     text = Path(path).read_text(encoding='utf-8-sig')
     checks = {key: [] for key in ('pairs', 'markers', 'register_mix', 'ending_runs', 'object_honorific')}
     lines = text.splitlines()
@@ -126,6 +151,28 @@ def analyze(path, sequence_limit=3):
         else:
             paragraph.append((number, line))
     inspect(paragraph)
+
+    if extra is not None:
+        # title은 # 줄, heading은 ## 이하, body는 코드 블록 밖 나머지 줄. 인라인 코드는 검사하지 않는다.
+        checks['external'] = []
+        fence = None
+        for number, line in enumerate(lines, 1):
+            match = re.match(r'^\s{0,3}(`{3,}|~{3,})', line)
+            if match:
+                if fence is None:
+                    fence = match[1]
+                elif match[1][0] == fence[0] and len(match[1]) >= len(fence):
+                    fence = None
+                continue
+            if fence:
+                continue
+            heading = re.match(r'^\s{0,3}(#{1,6})(?:\s+|$)', line)
+            where = 'body' if not heading else 'title' if heading[1] == '#' else 'heading'
+            target = re.sub(r'(`+).*?\1', lambda m: ' ' * len(m[0]), line[heading.end():] if heading else line)
+            for pid, regex, pwhere, good in extra:
+                if pwhere == where:
+                    checks['external'].extend(item(number, line, id=pid, where=where, match=m[0], good=good)
+                                              for m in regex.finditer(target))
     return {'file': str(path), 'checks': checks}
 
 
@@ -133,10 +180,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('path')
     parser.add_argument('--sequence-limit', type=int, default=3)
+    parser.add_argument('--extra-patterns', action='append', default=[])
     args = parser.parse_args()
     if args.sequence_limit < 1:
         parser.error('--sequence-limit은 1 이상이어야 한다.')
-    print(json.dumps(analyze(args.path, args.sequence_limit), ensure_ascii=True))
+    extra = load_extra_patterns(args.extra_patterns, 'prose')
+    print(json.dumps(analyze(args.path, args.sequence_limit, extra), ensure_ascii=True))
 
 
 if __name__ == '__main__':

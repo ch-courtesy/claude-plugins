@@ -1,16 +1,26 @@
 """문체 후보 검사의 누락과 대사·코드 오탐을 검증한다."""
 import json
+import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
+import tempfile
 import pytest
 
+ROOT = Path(__file__).resolve().parents[5]
 
-def run(tmp_path, text, *args):
+
+def run(tmp_path, text, *args, env_value=None, stderr=None):
     path = tmp_path / '원고.md'
     path.write_text(text, encoding='utf-8')
-    result = subprocess.run([sys.executable, str(Path(__file__).with_name('auto_checks.py')), str(path), *args], capture_output=True, encoding='utf-8')
+    env = {k: v for k, v in os.environ.items() if k != 'CRAFT_EXTRA_PATTERNS'}
+    if env_value is not None:
+        env['CRAFT_EXTRA_PATTERNS'] = env_value
+    result = subprocess.run([sys.executable, '-X', 'utf8', str(Path(__file__).with_name('auto_checks.py')), str(path), *args], capture_output=True, encoding='utf-8', env=env)
     assert result.returncode == 0, result.stderr
+    if stderr is not None:
+        stderr.append(result.stderr)
     return json.loads(result.stdout)['checks']
 
 
@@ -62,3 +72,54 @@ def test_apostrophe_does_not_hide_same_paragraph(tmp_path):
 def test_pairs_ignore_list_numbers_and_code(tmp_path):
     checks = run(tmp_path, "1) 첫째\n- 가) 둘째\n\n```\nprint(')')\n```\n\n`)` 기호\n\n끝)\n")
     assert [c['line'] for c in checks['pairs']] == [10]
+
+
+PROSE = '# 바닷가 산책\n\n## 파도 소리\n\n파도가 밀려왔다. `파도` 표기는 코드다.\n\n```text\n파도 코드 블록\n```\n'
+PATTERNS = {'version': 1, 'patterns': [
+    {'id': 'XP001', 'regex': '파도', 'scope': ['prose'], 'where': 'body', 'good': '물결'},
+    {'id': 'XP002', 'regex': '산책', 'scope': ['blog', 'prose'], 'where': 'title', 'good': '걷기'},
+    {'id': 'XP003', 'regex': '소리', 'scope': ['prose'], 'where': 'heading', 'good': '울림'},
+    {'id': 'XP004', 'regex': '밀려', 'scope': ['blog'], 'where': 'body', 'good': '들어'},
+]}
+
+
+@pytest.fixture
+def work():
+    (ROOT / '.tmp').mkdir(exist_ok=True)
+    path = Path(tempfile.mkdtemp(dir=ROOT / '.tmp'))
+    (path / 'patterns.json').write_text(json.dumps(PATTERNS, ensure_ascii=False), encoding='utf-8')
+    yield path
+    shutil.rmtree(path)
+
+
+def external(checks):
+    return [(c['id'], c['line'], c['where'], c['good']) for c in checks['external']]
+
+
+def test_extra_patterns_where_and_scope(work):
+    # 코드 블록·인라인 코드의 '파도'와 blog 전용 XP004는 빠진다.
+    checks = run(work, PROSE, '--extra-patterns', str(work / 'patterns.json'))
+    assert external(checks) == [('XP002', 1, 'title', '걷기'), ('XP003', 3, 'heading', '울림'), ('XP001', 5, 'body', '물결')]
+
+
+def test_extra_patterns_no_hit(work):
+    assert run(work, '조용한 숲이었다.', '--extra-patterns', str(work / 'patterns.json'))['external'] == []
+
+
+def test_extra_patterns_from_env_list(work):
+    errors = []
+    checks = run(work, PROSE, env_value=f"{work / 'missing.json'};{work / 'patterns.json'}", stderr=errors)
+    assert len(checks['external']) == 3
+    assert errors[0].count('경고: 외부 패턴 파일을 건너뜀') == 1
+
+
+@pytest.mark.parametrize('content', [None, '{"version": 1, "patterns": [', '{"version": 1, "patterns": [{"id": "XP9", "regex": "(", "scope": ["prose"]}]}'])
+def test_missing_or_broken_pattern_file_keeps_output(work, content):
+    path = work / 'bad.json'
+    if content is not None:
+        path.write_text(content, encoding='utf-8')
+    errors = []
+    checks = run(work, PROSE, '--extra-patterns', str(path), stderr=errors)
+    assert 'external' not in checks
+    assert checks == run(work, PROSE)
+    assert errors[0].count('경고: 외부 패턴 파일을 건너뜀') == 1

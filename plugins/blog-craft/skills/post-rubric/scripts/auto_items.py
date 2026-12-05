@@ -3,9 +3,14 @@
 LLM 에게 줄 길이나 태그 개수를 세게 하면 실행마다 결과가 흔들리고 인용이 길어진다.
 score.py 가 불러 쓰고, 단독으로 실행하면 글 하나의 결과를 출력한다.
 
-사용: python auto_items.py <글.md>
+외부 패턴 파일(--extra-patterns, 없으면 환경변수 CRAFT_EXTRA_PATTERNS 의 ';' 목록)이 있으면
+scope 에 "blog" 가 든 패턴에 걸린 곳을 한 건씩 external 에 낸다. 점수에는 넣지 않는다.
+
+사용: python auto_items.py <글.md> [--extra-patterns <patterns.json>]...
 """
+import argparse
 import json
+import os
 import re
 import sys
 
@@ -24,6 +29,7 @@ MEANINGLESS_ALT = {"", "image", "img", "picture", "photo", "screenshot", "스크
 IMAGE_EXT = re.compile(r"\.(png|jpe?g|gif|webp|svg|bmp)$", re.I)
 MARKUP = re.compile(r"[`*\[\]<>]")  # 화면에 보이지 않는 마크다운 기호
 HEADING = re.compile(r"^ {0,3}#{1,6}(\s|$)")
+TITLE = re.compile(r"^ {0,3}#(\s|$)")
 SUBHEADING = re.compile(r"^ {0,3}(#{2,6})\s+(.*?)\s*#*\s*$")  # 글 제목(#)을 뺀 소제목
 # 질문형: 물음표, 또는 '~나/~까/~는가/~는지'로 끝남. 문장형: 서술 어미로 끝남.
 QUESTION_END = re.compile(r"(\?|[^하]나|까|[는은인던]가|[을는]지)$")
@@ -187,6 +193,46 @@ def style_items(text):
                head=f"굵은 구간 {len(metrics['bold'])}개, 1,000자당 {density:.2f}개, 30자 이상 {len(metrics['sentences'])}개",
                fix="굵은 글씨는 짧은 핵심어에만 쓰고 문장 전체의 강조를 푼다")
     return [c24, c25]
+
+
+def load_extra_patterns(paths, scope):
+    """외부 패턴 파일에서 scope 가 맞는 (id, regex, where, good) 를 읽는다.
+
+    paths 가 비면 CRAFT_EXTRA_PATTERNS 를 ';' 로 나눠 쓴다. 파일이 없거나 모양이 틀리면 경고 한 줄을 내고 건너뛴다.
+    읽은 파일이 하나도 없으면 None 이다(외부 패턴이 없을 때와 출력이 같다).
+    """
+    if not paths:
+        paths = [p.strip() for p in os.environ.get("CRAFT_EXTRA_PATTERNS", "").split(";") if p.strip()]
+    loaded = None
+    for path in paths:
+        try:
+            with open(path, encoding="utf-8-sig") as f:
+                data = json.load(f)
+            patterns = []
+            for p in data["patterns"]:
+                if p.get("where", "body") not in ("title", "heading", "body"):
+                    raise ValueError(f"{p['id']} 의 where 가 title·heading·body 가 아니다")
+                if scope in p["scope"]:
+                    patterns.append((p["id"], re.compile(p["regex"]), p.get("where", "body"), p.get("good", "")))
+        except (OSError, ValueError, KeyError, TypeError, AttributeError, re.error) as e:
+            print(f"경고: 외부 패턴 파일을 건너뜀: {path} ({e})", file=sys.stderr)
+            continue
+        loaded = (loaded or []) + patterns
+    return loaded
+
+
+def external_hits(text, patterns):
+    """외부 패턴에 걸린 곳을 한 건씩 낸다. title 은 # 줄, heading 은 ## 이하, body 는 나머지 본문 줄을 본다."""
+    hits = []
+    original_lines = text.splitlines()
+    for no, raw, visible in style_rows(text):
+        where = "title" if TITLE.match(raw) else "heading" if HEADING.match(raw) else "body"
+        for pid, regex, pwhere, good in patterns:
+            if pwhere == where:
+                hits.extend({"id": pid, "line": no, "where": where, "match": m[0],
+                             "text": original_lines[no - 1].strip()[:160], "good": good}
+                            for m in regex.finditer(visible))
+    return hits
 
 
 def split_front_matter(text):
@@ -416,5 +462,12 @@ def na(cid, reason):
 
 if __name__ == "__main__":
     sys.stdout.reconfigure(encoding="utf-8")
-    with open(sys.argv[1], encoding="utf-8-sig") as f:
-        print(json.dumps(check(f.read()), ensure_ascii=False, indent=2))
+    parser = argparse.ArgumentParser()
+    parser.add_argument("post")
+    parser.add_argument("--extra-patterns", action="append", default=[])
+    args = parser.parse_args()
+    with open(args.post, encoding="utf-8-sig") as f:
+        text = f.read()
+    extra = load_extra_patterns(args.extra_patterns, "blog")
+    result = check(text) if extra is None else {"items": check(text), "external": external_hits(text, extra)}
+    print(json.dumps(result, ensure_ascii=False, indent=2))
