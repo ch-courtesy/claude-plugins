@@ -1,8 +1,9 @@
 """채점자 출력을 검증하고 절별 가중치로 100점 총점과 findings 를 만든다.
 
-사용: python score.py --rubric <rubric.json> --post <글.md> --review <채점자 stdout 파일> --reviewer <codex|claude> [--out <결과.json>]
+사용: python score.py --rubric <rubric.json> --post <글.md> --review <채점자 stdout 파일> --reviewer <codex|claude> [--out <결과.json>] [--extra-patterns <patterns.json>]...
 
 rubric.json 에서 "auto": true 인 항목은 채점자가 내지 않고 auto_items.py 가 원문에서 센다.
+외부 패턴(--extra-patterns, 없으면 CRAFT_EXTRA_PATTERNS)에 걸린 곳은 점수와 따로 한 건씩 findings 끝에 붙는다.
 
 종료 코드: 0 성공, 1 채점자 출력 검증 실패(errors 를 채점자에게 돌려 다시 시킨다), 2 사용법·입력 파일 오류
 """
@@ -179,7 +180,9 @@ def main():
     parser.add_argument("--review", required=True)
     parser.add_argument("--reviewer", required=True)
     parser.add_argument("--out")
+    parser.add_argument("--extra-patterns", action="append", default=[])
     args = parser.parse_args()
+    extra = auto_items.load_extra_patterns(args.extra_patterns, "blog")
 
     try:
         with open(args.rubric, encoding="utf-8-sig") as f:
@@ -202,6 +205,18 @@ def main():
             result = {"ok": False, "errors": errors}
         else:
             score, findings = compute(rubric, review, args.reviewer, post_text)
+            if extra is not None:
+                findings += [
+                    {
+                        "severity": "P3",
+                        "category": "writing",
+                        "location": f"{h['line']}행",
+                        "issue": f"[외부 {h['id']}] '{h['match']}' ({h['where']}): {h['text']}",
+                        "suggestion": h["good"],
+                        "reviewer": args.reviewer,
+                    }
+                    for h in auto_items.external_hits(post_text, extra)
+                ]
             result = {"ok": True, "score": score, "findings": findings}
 
     text = json.dumps(result, ensure_ascii=False, indent=2)
